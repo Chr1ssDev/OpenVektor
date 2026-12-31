@@ -833,12 +833,35 @@ _STARTED = time.time()
 _OMNIROUTE_DOWN_UNTIL = 0.0
 
 
+def _lighten(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The local model gets no tools, so swap the long tool rules for a short prompt."""
+    if os.environ.get("ULTRON_LOCAL_LIGHT", "1") == "0":
+        return messages
+    short = (
+        "You are Ultron, a voice assistant running offline on the user's PC. "
+        "Reply in the same language as the user's last message, in one to three "
+        "short, clear sentences. You cannot control the PC or look things up right "
+        "now: never claim you did an action, and say so if you don't know. "
+        f"Current local time: {datetime.now():%A %d %B %Y, %I:%M %p}."
+    )
+    out = []
+    for m in messages:
+        text = m.get("content") or ""
+        if m.get("role") == "system" and isinstance(text, str):
+            if text.startswith(_GUARD_INTRO[:60]):
+                m = {"role": "system", "content": short}
+            elif text.startswith("The user's request now:"):
+                continue  # only repeats the request and asks for tools
+        out.append(m)
+    return out
+
+
 def _local_payload(messages: list[dict[str, Any]], *, stream: bool) -> dict[str, Any]:
     return {
         "model": LOCAL_MODEL,
         "messages": [
             {"role": m["role"], "content": m.get("content") or ""}
-            for m in messages
+            for m in _lighten(messages)
             if m.get("role") != "tool"
         ],
         "stream": stream,
@@ -952,6 +975,21 @@ def _check_local(r: httpx.Response) -> None:
         ) from exc
 
 
+def _log_timing(data: dict[str, Any]) -> None:
+    """Append token counts and timings of a local reply (numbers only, no text)."""
+    try:
+        sec = lambda key: (data.get(key) or 0) / 1e9
+        path = os.path.join(os.path.expanduser("~"), ".openjarvis", "openvektor_tiempos.log")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(
+                f"entrada={data.get('prompt_eval_count', 0)} tok {sec('prompt_eval_duration'):.1f}s | "
+                f"salida={data.get('eval_count', 0)} tok {sec('eval_duration'):.1f}s | "
+                f"carga={sec('load_duration'):.1f}s | total={sec('total_duration'):.1f}s\n"
+            )
+    except OSError:
+        pass  # measuring must never break the answer
+
+
 def _local(messages: list[dict[str, Any]]) -> dict[str, Any]:
     t = time.time()
     try:
@@ -966,7 +1004,9 @@ def _local(messages: list[dict[str, Any]]) -> dict[str, Any]:
         raise _local_off() from exc
     _check_local(r)
     _BRAIN.update(model=LOCAL_MODEL, ms=int((time.time() - t) * 1000))
-    content = (r.json().get("message") or {}).get("content") or ""
+    data = r.json()
+    _log_timing(data)
+    content = (data.get("message") or {}).get("content") or ""
     return {"role": "assistant", "content": content}
 
 
@@ -999,6 +1039,7 @@ def _local_stream(messages: list[dict[str, Any]]):
                     content += delta
                     yield delta
                 if chunk.get("done"):
+                    _log_timing(chunk)
                     break
     except httpx.ReadTimeout as exc:
         if marked:  # part of the answer is out already
