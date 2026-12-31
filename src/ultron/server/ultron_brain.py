@@ -844,7 +844,7 @@ def _local_payload(messages: list[dict[str, Any]], *, stream: bool) -> dict[str,
         "stream": stream,
         # Qwen3.5 spends 20-30s thinking silently on CPU unless think=False;
         # native /api/chat also honors num_ctx and num_predict.
-        "think": False,
+        "think": False, "keep_alive": os.environ.get("ULTRON_KEEP_ALIVE", "30m"),
         "options": {
             "num_ctx": _int_env("ULTRON_NUM_CTX", 8192),
             # Cap at 300 tokens (down from cloud max_tokens=700) to bound CPU
