@@ -843,8 +843,9 @@ def _lighten(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     short = (
         "You are Ultron, a voice assistant running offline on the user's PC. "
         "Reply in the same language as the user's last message, in one to three "
-        "short, clear sentences. You cannot control the PC or look things up right "
-        "now: never claim you did an action, and say so if you don't know. "
+        "short, clear sentences. Use what was said in this conversation and the "
+        "saved notes below to answer. You cannot control the PC or search the web "
+        "right now: never claim you did. "
         f"Current local time: {datetime.now():%A %d %B %Y, %I:%M %p}."
     )
     if facts:
@@ -1001,7 +1002,44 @@ def _log_timing(data: dict[str, Any]) -> None:
         pass  # measuring must never break the answer
 
 
+_NOTE = re.compile(
+    r"^\W*(?:ultron\W+)?(?:por favor\W+|please\W+)?"
+    r"(recuerda|anota|apunta|remember)\b(?:\s+que\b|\s+that\b)?[\s:,]*(.+)$",
+    re.I | re.S,
+)
+
+
+def _local_note(messages: list[dict[str, Any]]) -> str:
+    """Save "recuerda ..." without the model, which has no tools offline.
+
+    Returns the reply to speak, or "" when the last message is not such a request."""
+    said = next(
+        (m.get("content") for m in reversed(messages) if m.get("role") == "user"), ""
+    )
+    match = _NOTE.match(said.strip()) if isinstance(said, str) else None
+    if not match or said.rstrip().endswith("?"):
+        return ""
+    from ultron.server import assistant_tools
+
+    fact = " ".join(match.group(2).split()).rstrip(".")[:300]
+    spanish = match.group(1).lower() != "remember"
+    if assistant_tools.looks_secret(fact):
+        return (
+            "No guardo contraseñas, códigos ni claves."
+            if spanish
+            else "I don't store passwords, codes or keys."
+        )
+    with assistant_tools._lock, assistant_tools.db() as con:
+        con.execute(
+            "INSERT OR IGNORE INTO memory (fact, ts) VALUES (?,?)", (fact, time.time())
+        )
+    return f"Anotado: {fact}." if spanish else f"Noted: {fact}."
+
+
 def _local(messages: list[dict[str, Any]]) -> dict[str, Any]:
+    note = _local_note(messages)
+    if note:
+        return {"role": "assistant", "content": note}
     t = time.time()
     try:
         r = httpx.post(
@@ -1023,6 +1061,10 @@ def _local(messages: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _local_stream(messages: list[dict[str, Any]]):
     """Stream tokens from Ollama's native /api/chat so speech starts fast."""
+    note = _local_note(messages)
+    if note:
+        yield note
+        return {"role": "assistant", "content": note}
     content, t = "", time.time()
     marked = False
     try:

@@ -25,3 +25,14 @@ def test_short_prompt_can_be_turned_off(monkeypatch):
     monkeypatch.setenv("ULTRON_LOCAL_LIGHT", "0")
     messages = _messages()
     assert brain._lighten(messages) == messages
+
+
+def test_offline_remember_saves_the_note():
+    said = [{"role": "user", "content": "recuerda este numero: 84"}]
+    assert brain._local_note(said) == "Anotado: este numero: 84."
+    assert "este numero: 84" in assistant_tools.memory_facts()
+
+
+def test_questions_are_not_saved():
+    for text in ("recuerdas mi numero?", "remember when we met?", "what time is it"):
+        assert brain._local_note([{"role": "user", "content": text}]) == ""
